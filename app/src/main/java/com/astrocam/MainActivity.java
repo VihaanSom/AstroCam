@@ -5,6 +5,7 @@ import android.content.Context;
 import android.content.DialogInterface;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.content.res.Configuration;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.SurfaceTexture;
@@ -71,26 +72,26 @@ public class MainActivity extends AppCompatActivity {
 
     // ISO Controls
     private LinearLayout panelIsoControls;
-    private Button btnIsoAuto;
+    private TextView btnIsoAuto;
     private TextView tvIsoSliderVal;
     private SeekBar sbIso;
 
     // Shutter Controls
     private LinearLayout panelShutterControls;
-    private Button btnShutterAuto;
+    private TextView btnShutterAuto;
     private TextView tvShutterSliderVal;
     private SeekBar sbShutter;
 
     // Focus Controls
     private LinearLayout panelFocusControls;
-    private Button btnFocusAf;
-    private Button btnFocusInfinity;
+    private TextView btnFocusAf;
+    private TextView btnFocusInfinity;
     private TextView tvFocusSliderVal;
     private SeekBar sbFocus;
 
     // White Balance Controls
     private LinearLayout panelWbControls;
-    private Button btnWbAuto;
+    private TextView btnWbAuto;
     private TextView tvWbSliderVal;
     private SeekBar sbWb;
 
@@ -165,6 +166,7 @@ public class MainActivity extends AppCompatActivity {
 
         initViews();
         setupListeners();
+        updateAllSettingLabels();
         updateHudDisplay();
     }
 
@@ -172,6 +174,17 @@ public class MainActivity extends AppCompatActivity {
         textureView = findViewById(R.id.texture_view);
         cameraController.setTextureView(textureView);
         textureView.setSurfaceTextureListener(surfaceTextureListener);
+        textureView.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
+            @Override
+            public void onLayoutChange(View v, int left, int top, int right, int bottom,
+                                       int oldLeft, int oldTop, int oldRight, int oldBottom) {
+                int width = right - left;
+                int height = bottom - top;
+                if (width > 0 && height > 0) {
+                    cameraController.configureTransform(width, height);
+                }
+            }
+        });
 
         btnLensSwitch = findViewById(R.id.btn_lens_switch);
         btnFormatSwitch = findViewById(R.id.btn_format_switch);
@@ -331,7 +344,7 @@ public class MainActivity extends AppCompatActivity {
                 tvIsoSliderVal.setText("ISO " + iso);
 
                 btnIsoAuto.setBackgroundResource(R.drawable.bg_chip_normal);
-                btnIsoAuto.setTextColor(ContextCompat.getColor(MainActivity.this, R.color.text_primary));
+                btnIsoAuto.setTextColor(ContextCompat.getColor(MainActivity.this, R.color.text_secondary));
                 updateHudDisplay();
             }
 
@@ -348,8 +361,9 @@ public class MainActivity extends AppCompatActivity {
                 cameraController.setIso(-1);
                 tvValIso.setText("AUTO");
                 tvIsoSliderVal.setText("AUTO");
+                btnIsoAuto.setText("AUTO ISO");
                 btnIsoAuto.setBackgroundResource(R.drawable.bg_chip_selected);
-                btnIsoAuto.setTextColor(ContextCompat.getColor(MainActivity.this, R.color.accent_cyan));
+                btnIsoAuto.setTextColor(ContextCompat.getColor(MainActivity.this, R.color.text_primary));
                 updateHudDisplay();
             }
         });
@@ -375,7 +389,7 @@ public class MainActivity extends AppCompatActivity {
                 tvShutterSliderVal.setText(formatted);
 
                 btnShutterAuto.setBackgroundResource(R.drawable.bg_chip_normal);
-                btnShutterAuto.setTextColor(ContextCompat.getColor(MainActivity.this, R.color.text_primary));
+                btnShutterAuto.setTextColor(ContextCompat.getColor(MainActivity.this, R.color.text_secondary));
                 updateHudDisplay();
                 checkIntervalSettingsWarning();
             }
@@ -393,8 +407,9 @@ public class MainActivity extends AppCompatActivity {
                 cameraController.setShutterSpeed(-1L);
                 tvValShutter.setText("AUTO");
                 tvShutterSliderVal.setText("AUTO");
+                btnShutterAuto.setText("AUTO SHUTTER");
                 btnShutterAuto.setBackgroundResource(R.drawable.bg_chip_selected);
-                btnShutterAuto.setTextColor(ContextCompat.getColor(MainActivity.this, R.color.accent_cyan));
+                btnShutterAuto.setTextColor(ContextCompat.getColor(MainActivity.this, R.color.text_primary));
                 updateHudDisplay();
                 checkIntervalSettingsWarning();
             }
@@ -413,7 +428,7 @@ public class MainActivity extends AppCompatActivity {
                 tvWbSliderVal.setText(formatKelvinLabel(kelvin));
 
                 btnWbAuto.setBackgroundResource(R.drawable.bg_chip_normal);
-                btnWbAuto.setTextColor(ContextCompat.getColor(MainActivity.this, R.color.text_primary));
+                btnWbAuto.setTextColor(ContextCompat.getColor(MainActivity.this, R.color.text_secondary));
                 updateHudDisplay();
             }
 
@@ -430,8 +445,9 @@ public class MainActivity extends AppCompatActivity {
                 cameraController.setAwbAuto();
                 tvValWb.setText("AUTO");
                 tvWbSliderVal.setText("AUTO AWB");
+                btnWbAuto.setText("AUTO AWB");
                 btnWbAuto.setBackgroundResource(R.drawable.bg_chip_selected);
-                btnWbAuto.setTextColor(ContextCompat.getColor(MainActivity.this, R.color.accent_cyan));
+                btnWbAuto.setTextColor(ContextCompat.getColor(MainActivity.this, R.color.text_primary));
                 updateHudDisplay();
             }
         });
@@ -443,6 +459,10 @@ public class MainActivity extends AppCompatActivity {
                 cameraController.setAutoFocus();
                 tvValFocus.setText("AF");
                 tvFocusSliderVal.setText("Auto Focus (Continuous)");
+                btnFocusAf.setBackgroundResource(R.drawable.bg_chip_selected);
+                btnFocusAf.setTextColor(ContextCompat.getColor(MainActivity.this, R.color.text_primary));
+                btnFocusInfinity.setBackgroundResource(R.drawable.bg_chip_normal);
+                btnFocusInfinity.setTextColor(ContextCompat.getColor(MainActivity.this, R.color.text_secondary));
                 updateHudDisplay();
             }
         });
@@ -454,6 +474,10 @@ public class MainActivity extends AppCompatActivity {
                 sbFocus.setProgress(0);
                 tvValFocus.setText("MF ∞");
                 tvFocusSliderVal.setText("MF: 0.00 (Infinity)");
+                btnFocusInfinity.setBackgroundResource(R.drawable.bg_chip_selected);
+                btnFocusInfinity.setTextColor(ContextCompat.getColor(MainActivity.this, R.color.text_primary));
+                btnFocusAf.setBackgroundResource(R.drawable.bg_chip_normal);
+                btnFocusAf.setTextColor(ContextCompat.getColor(MainActivity.this, R.color.text_secondary));
                 updateHudDisplay();
             }
         });
@@ -471,10 +495,16 @@ public class MainActivity extends AppCompatActivity {
                 float diopters = (progress / 1000f) * minDistance;
                 cameraController.setFocusDistance(diopters);
 
+                btnFocusAf.setBackgroundResource(R.drawable.bg_chip_normal);
+                btnFocusAf.setTextColor(ContextCompat.getColor(MainActivity.this, R.color.text_secondary));
                 if (diopters == 0.0f) {
+                    btnFocusInfinity.setBackgroundResource(R.drawable.bg_chip_selected);
+                    btnFocusInfinity.setTextColor(ContextCompat.getColor(MainActivity.this, R.color.text_primary));
                     tvValFocus.setText("MF ∞");
                     tvFocusSliderVal.setText("MF: 0.00 (Infinity)");
                 } else {
+                    btnFocusInfinity.setBackgroundResource(R.drawable.bg_chip_normal);
+                    btnFocusInfinity.setTextColor(ContextCompat.getColor(MainActivity.this, R.color.text_secondary));
                     tvValFocus.setText(String.format(Locale.US, "%.1fm", (diopters > 0 ? 1.0f / diopters : 99f)));
                     tvFocusSliderVal.setText(String.format(Locale.US, "MF: %.2f dpt (~%.2fm)", diopters, (1.0f / diopters)));
                 }
@@ -607,6 +637,10 @@ public class MainActivity extends AppCompatActivity {
             @Override
             public void onCameraReady(CameraCapabilities capabilities) {
                 btnLensSwitch.setText(capabilities.getDisplayName());
+                if (textureView != null && textureView.getWidth() > 0 && textureView.getHeight() > 0) {
+                    cameraController.configureTransform(textureView.getWidth(), textureView.getHeight());
+                }
+                updateAllSettingLabels();
                 updateHudDisplay();
                 checkIntervalSettingsWarning();
             }
@@ -817,6 +851,7 @@ public class MainActivity extends AppCompatActivity {
 
         btnIsoAuto.setEnabled(true);
         sbIso.setEnabled(true);
+        btnIsoAuto.setText("AUTO ISO");
 
         int minIso = caps.getMinIso();
         int maxIso = caps.getMaxIso();
@@ -824,7 +859,7 @@ public class MainActivity extends AppCompatActivity {
 
         if (curIso <= 0) {
             btnIsoAuto.setBackgroundResource(R.drawable.bg_chip_selected);
-            btnIsoAuto.setTextColor(ContextCompat.getColor(this, R.color.accent_cyan));
+            btnIsoAuto.setTextColor(ContextCompat.getColor(this, R.color.text_primary));
             tvIsoSliderVal.setText("AUTO");
 
             double logMin = Math.log(minIso);
@@ -833,7 +868,7 @@ public class MainActivity extends AppCompatActivity {
             sbIso.setProgress(Math.max(0, Math.min(1000, defProgress)));
         } else {
             btnIsoAuto.setBackgroundResource(R.drawable.bg_chip_normal);
-            btnIsoAuto.setTextColor(ContextCompat.getColor(this, R.color.text_primary));
+            btnIsoAuto.setTextColor(ContextCompat.getColor(this, R.color.text_secondary));
             tvIsoSliderVal.setText("ISO " + curIso);
 
             double logMin = Math.log(minIso);
@@ -853,6 +888,7 @@ public class MainActivity extends AppCompatActivity {
 
         btnShutterAuto.setEnabled(true);
         sbShutter.setEnabled(true);
+        btnShutterAuto.setText("AUTO SHUTTER");
 
         long minNs = caps.getMinExposureNs();
         long maxNs = caps.getMaxExposureNs();
@@ -860,7 +896,7 @@ public class MainActivity extends AppCompatActivity {
 
         if (curExp <= 0) {
             btnShutterAuto.setBackgroundResource(R.drawable.bg_chip_selected);
-            btnShutterAuto.setTextColor(ContextCompat.getColor(this, R.color.accent_cyan));
+            btnShutterAuto.setTextColor(ContextCompat.getColor(this, R.color.text_primary));
             tvShutterSliderVal.setText("AUTO");
 
             double logMin = Math.log(minNs);
@@ -869,7 +905,7 @@ public class MainActivity extends AppCompatActivity {
             sbShutter.setProgress(Math.max(0, Math.min(1000, defProgress)));
         } else {
             btnShutterAuto.setBackgroundResource(R.drawable.bg_chip_normal);
-            btnShutterAuto.setTextColor(ContextCompat.getColor(this, R.color.text_primary));
+            btnShutterAuto.setTextColor(ContextCompat.getColor(this, R.color.text_secondary));
             tvShutterSliderVal.setText(formatShutterSpeed(curExp));
 
             double logMin = Math.log(minNs);
@@ -880,14 +916,19 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void setupFocusDrawer(CameraCapabilities caps) {
+        btnFocusAf.setText("Auto Focus");
+        btnFocusInfinity.setText("∞ Infinity");
+
         if (!caps.isControllableFocusSupported()) {
             btnFocusInfinity.setEnabled(false);
+            btnFocusAf.setEnabled(false);
             sbFocus.setEnabled(false);
             tvFocusSliderVal.setText("Fixed focus camera (not controllable).");
             return;
         }
 
         btnFocusInfinity.setEnabled(true);
+        btnFocusAf.setEnabled(true);
         sbFocus.setEnabled(true);
         float curFocus = cameraController.getCurrentFocusDistance();
         Float minDistance = caps.getMinFocusDistance();
@@ -895,12 +936,22 @@ public class MainActivity extends AppCompatActivity {
         if (curFocus < 0f || minDistance == null || minDistance <= 0f) {
             sbFocus.setProgress(0);
             tvFocusSliderVal.setText("Auto Focus (Continuous)");
+            btnFocusAf.setBackgroundResource(R.drawable.bg_chip_selected);
+            btnFocusAf.setTextColor(ContextCompat.getColor(this, R.color.text_primary));
+            btnFocusInfinity.setBackgroundResource(R.drawable.bg_chip_normal);
+            btnFocusInfinity.setTextColor(ContextCompat.getColor(this, R.color.text_secondary));
         } else {
             int progress = (int) ((curFocus / minDistance) * 1000);
             sbFocus.setProgress(progress);
+            btnFocusAf.setBackgroundResource(R.drawable.bg_chip_normal);
+            btnFocusAf.setTextColor(ContextCompat.getColor(this, R.color.text_secondary));
             if (curFocus == 0.0f) {
+                btnFocusInfinity.setBackgroundResource(R.drawable.bg_chip_selected);
+                btnFocusInfinity.setTextColor(ContextCompat.getColor(this, R.color.text_primary));
                 tvFocusSliderVal.setText("MF: 0.00 (Infinity)");
             } else {
+                btnFocusInfinity.setBackgroundResource(R.drawable.bg_chip_normal);
+                btnFocusInfinity.setTextColor(ContextCompat.getColor(this, R.color.text_secondary));
                 tvFocusSliderVal.setText(String.format(Locale.US, "MF: %.2f dpt (~%.2fm)", curFocus, (1.0f / curFocus)));
             }
         }
@@ -909,22 +960,43 @@ public class MainActivity extends AppCompatActivity {
     private void setupWbDrawer(CameraCapabilities caps) {
         btnWbAuto.setEnabled(true);
         sbWb.setEnabled(true);
+        btnWbAuto.setText("AUTO AWB");
 
         int curKelvin = cameraController.getCurrentKelvin();
 
         if (curKelvin <= 0) {
             btnWbAuto.setBackgroundResource(R.drawable.bg_chip_selected);
-            btnWbAuto.setTextColor(ContextCompat.getColor(this, R.color.accent_cyan));
+            btnWbAuto.setTextColor(ContextCompat.getColor(this, R.color.text_primary));
             tvWbSliderVal.setText("AUTO AWB");
             sbWb.setProgress(500);
         } else {
             btnWbAuto.setBackgroundResource(R.drawable.bg_chip_normal);
-            btnWbAuto.setTextColor(ContextCompat.getColor(this, R.color.text_primary));
+            btnWbAuto.setTextColor(ContextCompat.getColor(this, R.color.text_secondary));
             tvWbSliderVal.setText(formatKelvinLabel(curKelvin));
 
             int progress = (int) Math.round(((curKelvin - 2000) / 6000.0) * 1000);
             sbWb.setProgress(Math.max(0, Math.min(1000, progress)));
         }
+    }
+
+    private void updateAllSettingLabels() {
+        int iso = cameraController.getCurrentIso();
+        tvValIso.setText(iso > 0 ? String.valueOf(iso) : "AUTO");
+
+        long expNs = cameraController.getCurrentExposureNs();
+        tvValShutter.setText(expNs > 0 ? formatShutterSpeed(expNs) : "AUTO");
+
+        float focus = cameraController.getCurrentFocusDistance();
+        if (focus < 0f) {
+            tvValFocus.setText("AF");
+        } else if (focus == 0.0f) {
+            tvValFocus.setText("MF ∞");
+        } else {
+            tvValFocus.setText(String.format(Locale.US, "%.1fm", (1.0f / focus)));
+        }
+
+        int kelvin = cameraController.getCurrentKelvin();
+        tvValWb.setText(kelvin > 0 ? kelvin + "K" : "AUTO");
     }
 
     private String formatShutterSpeed(long ns) {
@@ -1265,14 +1337,25 @@ public class MainActivity extends AppCompatActivity {
         super.onDestroy();
     }
 
+    @Override
+    public void onConfigurationChanged(@NonNull Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        if (textureView != null && textureView.getWidth() > 0 && textureView.getHeight() > 0) {
+            cameraController.configureTransform(textureView.getWidth(), textureView.getHeight());
+        }
+    }
+
     private final TextureView.SurfaceTextureListener surfaceTextureListener = new TextureView.SurfaceTextureListener() {
         @Override
         public void onSurfaceTextureAvailable(@NonNull SurfaceTexture surface, int width, int height) {
             cameraController.openCamera();
+            cameraController.configureTransform(width, height);
         }
 
         @Override
-        public void onSurfaceTextureSizeChanged(@NonNull SurfaceTexture surface, int width, int height) {}
+        public void onSurfaceTextureSizeChanged(@NonNull SurfaceTexture surface, int width, int height) {
+            cameraController.configureTransform(width, height);
+        }
 
         @Override
         public boolean onSurfaceTextureDestroyed(@NonNull SurfaceTexture surface) {

@@ -3,6 +3,8 @@ package com.astrocam;
 import android.annotation.SuppressLint;
 import android.content.Context;
 import android.graphics.ImageFormat;
+import android.graphics.Matrix;
+import android.graphics.RectF;
 import android.graphics.SurfaceTexture;
 import android.hardware.camera2.CameraAccessException;
 import android.hardware.camera2.CameraCaptureSession;
@@ -123,6 +125,70 @@ public class CameraController {
         this.textureView = textureView;
     }
 
+    public void configureTransform(final int viewWidth, final int viewHeight) {
+        if (textureView == null || currentCapabilities == null) return;
+        if (viewWidth <= 0 || viewHeight <= 0) return;
+
+        Runnable action = new Runnable() {
+            @Override
+            public void run() {
+                if (textureView == null || currentCapabilities == null) return;
+
+                int rotation = getDisplayRotation();
+                Matrix matrix = new Matrix();
+                RectF viewRect = new RectF(0, 0, viewWidth, viewHeight);
+                Size previewSize = currentCapabilities.getPreviewSize();
+                if (previewSize == null) return;
+
+                RectF bufferRect = new RectF(0, 0, previewSize.getHeight(), previewSize.getWidth());
+                float centerX = viewRect.centerX();
+                float centerY = viewRect.centerY();
+
+                if (Surface.ROTATION_90 == rotation || Surface.ROTATION_270 == rotation) {
+                    bufferRect.offset(centerX - bufferRect.centerX(), centerY - bufferRect.centerY());
+                    matrix.setRectToRect(viewRect, bufferRect, Matrix.ScaleToFit.FILL);
+                    float scale = Math.max(
+                            (float) viewHeight / previewSize.getHeight(),
+                            (float) viewWidth / previewSize.getWidth());
+                    matrix.postScale(scale, scale, centerX, centerY);
+                    matrix.postRotate(90 * (rotation - 2), centerX, centerY);
+                } else if (Surface.ROTATION_180 == rotation) {
+                    matrix.postRotate(180, centerX, centerY);
+                }
+
+                // Correct sensor mounting orientation differences across cameras
+                // (e.g. Ultra-wide or secondary lenses mounted at 270°, 0°, or 180°)
+                Integer sensorOrientation = currentCapabilities.getCharacteristics().get(CameraCharacteristics.SENSOR_ORIENTATION);
+                int sensorDeg = (sensorOrientation != null) ? sensorOrientation : 90;
+                Integer facing = currentCapabilities.getCharacteristics().get(CameraCharacteristics.LENS_FACING);
+                boolean isFront = (facing != null && facing == CameraCharacteristics.LENS_FACING_FRONT);
+
+                if (isFront) {
+                    matrix.postScale(-1.0f, 1.0f, centerX, centerY);
+                    if (sensorDeg == 90) {
+                        matrix.postRotate(180, centerX, centerY);
+                    }
+                } else {
+                    if (sensorDeg == 270) {
+                        matrix.postRotate(180, centerX, centerY);
+                    } else if (sensorDeg == 0) {
+                        matrix.postRotate(270, centerX, centerY);
+                    } else if (sensorDeg == 180) {
+                        matrix.postRotate(90, centerX, centerY);
+                    }
+                }
+
+                textureView.setTransform(matrix);
+            }
+        };
+
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            action.run();
+        } else {
+            mainHandler.post(action);
+        }
+    }
+
     public void discoverCameras() {
         availableCameras.clear();
         try {
@@ -228,6 +294,9 @@ public class CameraController {
             Size previewSize = currentCapabilities.getPreviewSize();
             Log.i(TAG, "Configuring previewSize: " + previewSize.getWidth() + "x" + previewSize.getHeight());
             textureView.setAspectRatio(previewSize.getHeight(), previewSize.getWidth());
+            if (textureView.getWidth() > 0 && textureView.getHeight() > 0) {
+                configureTransform(textureView.getWidth(), textureView.getHeight());
+            }
 
             setUpImageReaders(currentCapabilities);
 
@@ -274,6 +343,9 @@ public class CameraController {
             mainHandler.post(new Runnable() {
                 @Override
                 public void run() {
+                    if (textureView != null && textureView.getWidth() > 0 && textureView.getHeight() > 0) {
+                        configureTransform(textureView.getWidth(), textureView.getHeight());
+                    }
                     if (eventListener != null) {
                         eventListener.onCameraReady(currentCapabilities);
                     }

@@ -309,16 +309,20 @@
                     android:gravity="center_vertical"
                     android:layout_marginBottom="4dp">
 
-                    <Button
+                    <TextView
                         android:id="@+id/btn_iso_auto"
                         android:layout_width="wrap_content"
                         android:layout_height="36dp"
                         android:text="AUTO ISO"
                         android:textSize="12sp"
+                        android:textStyle="bold"
                         android:textColor="@color/text_primary"
-                        android:background="@drawable/bg_chip_normal"
-                        android:paddingStart="12dp"
-                        android:paddingEnd="12dp"
+                        android:background="@drawable/bg_chip_selected"
+                        android:gravity="center"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:paddingStart="14dp"
+                        android:paddingEnd="14dp"
                         android:layout_marginEnd="8dp" />
 
                     <TextView
@@ -358,16 +362,20 @@
                     android:gravity="center_vertical"
                     android:layout_marginBottom="4dp">
 
-                    <Button
+                    <TextView
                         android:id="@+id/btn_shutter_auto"
                         android:layout_width="wrap_content"
                         android:layout_height="36dp"
                         android:text="AUTO SHUTTER"
                         android:textSize="12sp"
+                        android:textStyle="bold"
                         android:textColor="@color/text_primary"
-                        android:background="@drawable/bg_chip_normal"
-                        android:paddingStart="12dp"
-                        android:paddingEnd="12dp"
+                        android:background="@drawable/bg_chip_selected"
+                        android:gravity="center"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:paddingStart="14dp"
+                        android:paddingEnd="14dp"
                         android:layout_marginEnd="8dp" />
 
                     <TextView
@@ -407,28 +415,36 @@
                     android:gravity="center_vertical"
                     android:layout_marginBottom="4dp">
 
-                    <Button
+                    <TextView
                         android:id="@+id/btn_focus_af"
                         android:layout_width="wrap_content"
                         android:layout_height="36dp"
                         android:text="Auto Focus"
                         android:textSize="12sp"
+                        android:textStyle="bold"
                         android:textColor="@color/text_primary"
-                        android:background="@drawable/bg_chip_normal"
-                        android:paddingStart="12dp"
-                        android:paddingEnd="12dp"
+                        android:background="@drawable/bg_chip_selected"
+                        android:gravity="center"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:paddingStart="14dp"
+                        android:paddingEnd="14dp"
                         android:layout_marginEnd="8dp" />
 
-                    <Button
+                    <TextView
                         android:id="@+id/btn_focus_infinity"
                         android:layout_width="wrap_content"
                         android:layout_height="36dp"
                         android:text="∞ Infinity"
                         android:textSize="12sp"
-                        android:textColor="@color/accent_cyan"
+                        android:textStyle="bold"
+                        android:textColor="@color/text_secondary"
                         android:background="@drawable/bg_chip_normal"
-                        android:paddingStart="12dp"
-                        android:paddingEnd="12dp"
+                        android:gravity="center"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:paddingStart="14dp"
+                        android:paddingEnd="14dp"
                         android:layout_marginEnd="8dp" />
 
                     <TextView
@@ -468,16 +484,20 @@
                     android:gravity="center_vertical"
                     android:layout_marginBottom="4dp">
 
-                    <Button
+                    <TextView
                         android:id="@+id/btn_wb_auto"
                         android:layout_width="wrap_content"
                         android:layout_height="36dp"
                         android:text="AUTO AWB"
                         android:textSize="12sp"
+                        android:textStyle="bold"
                         android:textColor="@color/text_primary"
-                        android:background="@drawable/bg_chip_normal"
-                        android:paddingStart="12dp"
-                        android:paddingEnd="12dp"
+                        android:background="@drawable/bg_chip_selected"
+                        android:gravity="center"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:paddingStart="14dp"
+                        android:paddingEnd="14dp"
                         android:layout_marginEnd="8dp" />
 
                     <TextView
