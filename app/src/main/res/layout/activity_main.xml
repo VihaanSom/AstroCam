@@ -53,6 +53,21 @@
             android:layout_height="1dp"
             android:layout_weight="1" />
 
+        <!-- Noise Reduction Mode Toggle Button (Stock HQ NR vs Star-Safe NR) -->
+        <TextView
+            android:id="@+id/btn_nr_mode"
+            android:layout_width="wrap_content"
+            android:layout_height="36dp"
+            android:background="@drawable/bg_chip_normal"
+            android:text="Stock HQ"
+            android:textColor="@color/accent_cyan"
+            android:textSize="13sp"
+            android:textStyle="bold"
+            android:gravity="center"
+            android:paddingStart="12dp"
+            android:paddingEnd="12dp"
+            android:layout_marginEnd="8dp" />
+
         <!-- Format Button (RAW / JPG / RAW+JPG) -->
         <TextView
             android:id="@+id/btn_format_switch"

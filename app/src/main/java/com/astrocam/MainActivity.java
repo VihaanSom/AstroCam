@@ -48,6 +48,7 @@ public class MainActivity extends AppCompatActivity {
 
     private AutoFitTextureView textureView;
     private TextView btnLensSwitch;
+    private TextView btnNrMode;
     private TextView btnFormatSwitch;
     private TextView tvHudStatus;
     private TextView tvCountdownOverlay;
@@ -187,6 +188,7 @@ public class MainActivity extends AppCompatActivity {
         });
 
         btnLensSwitch = findViewById(R.id.btn_lens_switch);
+        btnNrMode = findViewById(R.id.btn_nr_mode);
         btnFormatSwitch = findViewById(R.id.btn_format_switch);
         tvHudStatus = findViewById(R.id.tv_hud_status);
         tvCountdownOverlay = findViewById(R.id.tv_countdown_overlay);
@@ -286,6 +288,15 @@ public class MainActivity extends AppCompatActivity {
             @Override
             public void onClick(View v) {
                 cycleCaptureFormat();
+            }
+        });
+
+        // Noise reduction profile toggle (Stock HQ vs Star-Safe NR)
+        btnNrMode.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                triggerTactileHaptic();
+                toggleNoiseReductionProfile();
             }
         });
 
@@ -1176,6 +1187,21 @@ public class MainActivity extends AppCompatActivity {
                 .show();
     }
 
+    private void toggleNoiseReductionProfile() {
+        if (cameraController.getNoiseReductionProfile() == CameraController.NoiseReductionProfile.STOCK_HQ) {
+            cameraController.setNoiseReductionProfile(CameraController.NoiseReductionProfile.STAR_SAFE);
+            btnNrMode.setText("Star-Safe");
+            btnNrMode.setTextColor(ContextCompat.getColor(this, R.color.accent_green));
+            Toast.makeText(this, "NR: Astro Star-Safe (Minimal NR for Pinpoint Stars)", Toast.LENGTH_SHORT).show();
+        } else {
+            cameraController.setNoiseReductionProfile(CameraController.NoiseReductionProfile.STOCK_HQ);
+            btnNrMode.setText("Stock HQ");
+            btnNrMode.setTextColor(ContextCompat.getColor(this, R.color.accent_cyan));
+            Toast.makeText(this, "NR: Stock HQ (High Quality Denoising)", Toast.LENGTH_SHORT).show();
+        }
+        updateHudDisplay();
+    }
+
     private void updateHudDisplay() {
         int iso = cameraController.getCurrentIso();
         String isoStr = (iso > 0) ? "ISO " + iso : "ISO AUTO";
@@ -1203,7 +1229,10 @@ public class MainActivity extends AppCompatActivity {
             case RAW_AND_JPEG: default: formatStr = "RAW+JPG"; break;
         }
 
-        tvHudStatus.setText(isoStr + " • " + expStr + " • " + focusStr + " • " + wbStr + " • " + formatStr);
+        String nrStr = (cameraController.getNoiseReductionProfile() == CameraController.NoiseReductionProfile.STOCK_HQ)
+                ? "HQ NR" : "Star-Safe";
+
+        tvHudStatus.setText(isoStr + " • " + expStr + " • " + focusStr + " • " + wbStr + " • " + formatStr + " • " + nrStr);
     }
 
     private void checkIntervalSettingsWarning() {

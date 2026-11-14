@@ -3,6 +3,7 @@ package com.astrocam;
 import android.content.ContentResolver;
 import android.content.ContentValues;
 import android.content.Context;
+import android.graphics.Bitmap;
 import android.hardware.camera2.CameraCharacteristics;
 import android.hardware.camera2.CaptureResult;
 import android.hardware.camera2.DngCreator;
@@ -48,6 +49,20 @@ public class PhotoSaver {
     }
 
     public void saveJpeg(final Image image, final int orientation, final OnSaveListener listener) {
+        try {
+            ByteBuffer buffer = image.getPlanes()[0].getBuffer();
+            byte[] bytes = new byte[buffer.remaining()];
+            buffer.get(bytes);
+            saveJpegBytes(bytes, orientation, listener);
+        } catch (Exception e) {
+            Log.e(TAG, "Error extracting JPEG buffer", e);
+            postError(listener, "Failed to read JPEG buffer: " + e.getMessage(), e);
+        } finally {
+            image.close();
+        }
+    }
+
+    public void saveJpegBytes(final byte[] bytes, final int orientation, final OnSaveListener listener) {
         diskExecutor.execute(new Runnable() {
             @Override
             public void run() {
@@ -60,10 +75,6 @@ public class PhotoSaver {
                 long writtenBytes = 0;
 
                 try {
-                    ByteBuffer buffer = image.getPlanes()[0].getBuffer();
-                    byte[] bytes = new byte[buffer.remaining()];
-                    buffer.get(bytes);
-
                     ContentResolver resolver = context.getContentResolver();
                     ContentValues values = new ContentValues();
                     values.put(MediaStore.Images.Media.DISPLAY_NAME, filename);
@@ -112,7 +123,6 @@ public class PhotoSaver {
                             out.close();
                         } catch (IOException ignored) {}
                     }
-                    image.close();
                 }
 
                 if (success && fileUri != null) {
@@ -137,6 +147,15 @@ public class PhotoSaver {
                            final CameraCharacteristics characteristics,
                            final CaptureResult captureResult,
                            final int orientation,
+                           final OnSaveListener listener) {
+        saveRawDng(rawImage, characteristics, captureResult, orientation, null, listener);
+    }
+
+    public void saveRawDng(final Image rawImage,
+                           final CameraCharacteristics characteristics,
+                           final CaptureResult captureResult,
+                           final int orientation,
+                           final Bitmap thumbnail,
                            final OnSaveListener listener) {
         diskExecutor.execute(new Runnable() {
             @Override
@@ -169,6 +188,31 @@ public class PhotoSaver {
 
                     dngCreator = new DngCreator(characteristics, captureResult);
                     dngCreator.setOrientation(exifOrientation);
+
+                    // Embed clean ISP-demosaiced thumbnail so gallery apps never display raw Bayer pixel grid
+                    if (thumbnail != null && !thumbnail.isRecycled()) {
+                        Bitmap smallThumbnail = null;
+                        try {
+                            int maxDim = DngCreator.MAX_THUMBNAIL_DIMENSION; // 256px max
+                            int tw = thumbnail.getWidth();
+                            int th = thumbnail.getHeight();
+                            if (tw > maxDim || th > maxDim) {
+                                float ratio = Math.min((float) maxDim / tw, (float) maxDim / th);
+                                int dstW = Math.max(1, Math.round(tw * ratio));
+                                int dstH = Math.max(1, Math.round(th * ratio));
+                                smallThumbnail = Bitmap.createScaledBitmap(thumbnail, dstW, dstH, true);
+                                dngCreator.setThumbnail(smallThumbnail);
+                            } else {
+                                dngCreator.setThumbnail(thumbnail);
+                            }
+                        } catch (Exception thumbEx) {
+                            Log.w(TAG, "Could not set DNG thumbnail", thumbEx);
+                        } finally {
+                            if (smallThumbnail != null && smallThumbnail != thumbnail) {
+                                smallThumbnail.recycle();
+                            }
+                        }
+                    }
 
                     ContentResolver resolver = context.getContentResolver();
                     ContentValues values = new ContentValues();

@@ -2,6 +2,8 @@ package com.astrocam;
 
 import android.annotation.SuppressLint;
 import android.content.Context;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.graphics.ImageFormat;
 import android.graphics.Matrix;
 import android.graphics.RectF;
@@ -20,6 +22,7 @@ import android.hardware.camera2.params.RggbChannelVector;
 import android.media.Image;
 import android.media.ImageReader;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.Looper;
@@ -32,10 +35,12 @@ import android.view.WindowManager;
 
 import androidx.annotation.NonNull;
 
+import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -102,11 +107,6 @@ public class CameraController {
 
     private final Semaphore cameraOpenCloseLock = new Semaphore(1);
     private boolean isCapturing = false;
-
-    // Temporary storage during capture to match Image and TotalCaptureResult
-    private TotalCaptureResult lastStillCaptureResult;
-    private Image pendingRawImage;
-    private Image pendingJpegImage;
     private final Object captureSyncObject = new Object();
 
     public CameraController(Context context, PhotoSaver photoSaver) {
@@ -203,6 +203,34 @@ public class CameraController {
                         ", ManualSensor: " + caps.isManualSensorSupported() +
                         ", ISO: " + caps.getIsoRange() +
                         ", ExpNs: " + caps.getExposureTimeRangeNs());
+
+                // Expose physical sub-cameras on Android 9+ (API 28+) if available
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    try {
+                        Set<String> physicalIds = chars.getPhysicalCameraIds();
+                        if (physicalIds != null && !physicalIds.isEmpty()) {
+                            for (String physId : physicalIds) {
+                                boolean exists = false;
+                                for (CameraCapabilities existing : availableCameras) {
+                                    if (existing.getCameraId().equals(physId)) {
+                                        exists = true;
+                                        break;
+                                    }
+                                }
+                                if (!exists) {
+                                    CameraCharacteristics physChars = cameraManager.getCameraCharacteristics(physId);
+                                    CameraCapabilities physCaps = new CameraCapabilities(physId, physChars, true);
+                                    availableCameras.add(physCaps);
+                                    Log.i(TAG, "Added physical sub-camera: " + physCaps.getDisplayName() +
+                                            ", RAW: " + physCaps.isRawSupported() +
+                                            ", ManualSensor: " + physCaps.isManualSensorSupported());
+                                }
+                            }
+                        }
+                    } catch (Exception ex) {
+                        Log.w(TAG, "Could not query physical cameras for ID " + id, ex);
+                    }
+                }
             }
         } catch (CameraAccessException e) {
             Log.e(TAG, "Error discovering cameras", e);
@@ -442,6 +470,12 @@ public class CameraController {
             // Apply White Balance
             applyWhiteBalance(previewRequestBuilder);
 
+            // Optical Image Stabilization (OIS) for preview framing
+            if (currentCapabilities != null && currentCapabilities.isOisSupported()) {
+                previewRequestBuilder.set(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE, CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_ON);
+                previewRequestBuilder.set(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE, CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_OFF);
+            }
+
             previewRequest = previewRequestBuilder.build();
             captureSession.setRepeatingRequest(previewRequest, previewCaptureCallback, backgroundHandler);
 
@@ -482,8 +516,34 @@ public class CameraController {
         }
     };
 
+    public enum NoiseReductionProfile {
+        STOCK_HQ("Stock HQ"),
+        STAR_SAFE("Star-Safe");
+
+        public final String label;
+        NoiseReductionProfile(String label) { this.label = label; }
+    }
+
+    private NoiseReductionProfile noiseReductionProfile = NoiseReductionProfile.STOCK_HQ;
+
+    public void setNoiseReductionProfile(NoiseReductionProfile profile) {
+        this.noiseReductionProfile = profile;
+    }
+
+    public NoiseReductionProfile getNoiseReductionProfile() {
+        return noiseReductionProfile;
+    }
+
     private int pendingSavesCount = 0;
     private int currentCaptureOrientation = 0;
+    private TotalCaptureResult lastStillCaptureResult = null;
+    private Image pendingRawImage = null;
+    private byte[] pendingJpegBytes = null;
+    private Bitmap pendingThumbnail = null;
+    private boolean isCaptureCompleted = false;
+    private boolean requestJpegForDisk = false;
+    private boolean requestRawForDisk = false;
+    private Runnable captureWatchdogRunnable = null;
 
     public void takePicture() {
         if (cameraDevice == null || captureSession == null || isCapturing) return;
@@ -492,35 +552,36 @@ public class CameraController {
         synchronized (captureSyncObject) {
             lastStillCaptureResult = null;
             pendingRawImage = null;
-            pendingJpegImage = null;
+            pendingJpegBytes = null;
+            pendingThumbnail = null;
+            isCaptureCompleted = false;
+            requestJpegForDisk = (captureFormat == CaptureFormat.JPEG || captureFormat == CaptureFormat.RAW_AND_JPEG);
+            requestRawForDisk = (currentCapabilities.isRawSupported() &&
+                    (captureFormat == CaptureFormat.RAW || captureFormat == CaptureFormat.RAW_AND_JPEG));
+            pendingSavesCount = (requestJpegForDisk ? 1 : 0) + (requestRawForDisk ? 1 : 0);
         }
 
         try {
             final CaptureRequest.Builder captureBuilder = cameraDevice.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE);
 
-            // Add targets based on CaptureFormat
-            boolean requestJpeg = (captureFormat == CaptureFormat.JPEG || captureFormat == CaptureFormat.RAW_AND_JPEG);
-            boolean requestRaw = (currentCapabilities.isRawSupported() &&
-                    (captureFormat == CaptureFormat.RAW || captureFormat == CaptureFormat.RAW_AND_JPEG));
-
-            pendingSavesCount = (requestJpeg ? 1 : 0) + (requestRaw ? 1 : 0);
-
-            if (requestJpeg && jpegImageReader != null) {
+            // Always add JPEG target if JPEG requested OR RAW requested
+            // (allows extracting a clean ISP-demosaiced thumbnail for the DNG and UI preview)
+            if ((requestJpegForDisk || requestRawForDisk) && jpegImageReader != null) {
                 captureBuilder.addTarget(jpegImageReader.getSurface());
             }
-            if (requestRaw && rawImageReader != null) {
+            if (requestRawForDisk && rawImageReader != null) {
                 captureBuilder.addTarget(rawImageReader.getSurface());
             }
 
             // Manual ISO & Exposure
+            long expToSet = (currentExposureNs > 0) ? currentExposureNs : lastAutoExposureNs;
             if ((currentIso > 0 || currentExposureNs > 0) && currentCapabilities.isManualSensorSupported()) {
                 captureBuilder.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_OFF);
                 int isoToSet = (currentIso > 0) ? currentIso : lastAutoIso;
                 captureBuilder.set(CaptureRequest.SENSOR_SENSITIVITY, isoToSet);
-
-                long expToSet = (currentExposureNs > 0) ? currentExposureNs : lastAutoExposureNs;
                 captureBuilder.set(CaptureRequest.SENSOR_EXPOSURE_TIME, expToSet);
-                captureBuilder.set(CaptureRequest.SENSOR_FRAME_DURATION, expToSet);
+                // MediaTek Dimensity 7030 / OV50A: add 50ms readout overhead to prevent HAL frame drops
+                captureBuilder.set(CaptureRequest.SENSOR_FRAME_DURATION, expToSet + 50_000_000L);
             } else {
                 captureBuilder.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON);
             }
@@ -536,12 +597,64 @@ public class CameraController {
             // White balance
             applyWhiteBalance(captureBuilder);
 
-            // Turn off aggressive noise reduction for pristine stars
-            captureBuilder.set(CaptureRequest.NOISE_REDUCTION_MODE, CaptureRequest.NOISE_REDUCTION_MODE_OFF);
+            // Optical Image Stabilization (OIS):
+            // Enable for exposures < 1s (handheld sharpness).
+            // Disable for exposures >= 1s (tripod long-exposure mode to prevent star trailing).
+            if (currentCapabilities.isOisSupported()) {
+                if (expToSet < 1_000_000_000L) {
+                    captureBuilder.set(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE, CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_ON);
+                } else {
+                    captureBuilder.set(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE, CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_OFF);
+                }
+                captureBuilder.set(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE, CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_OFF);
+            }
 
-            // Orientation
+            // JPEG Quality: 100%
+            captureBuilder.set(CaptureRequest.JPEG_QUALITY, (byte) 100);
+
+            // DNG Metadata Maps & Quality for OmniVision OV50A:
+            // 1. Lens shading correction map for DngCreator OpcodeList2
+            if (currentCapabilities.isLensShadingMapModeSupported(CaptureRequest.STATISTICS_LENS_SHADING_MAP_MODE_ON)) {
+                captureBuilder.set(CaptureRequest.STATISTICS_LENS_SHADING_MAP_MODE, CaptureRequest.STATISTICS_LENS_SHADING_MAP_MODE_ON);
+            }
+            // 2. Hot pixel suppression & map for DngCreator OpcodeList1 (FixBadPixelsList)
+            if (currentCapabilities.isHotPixelModeSupported(CaptureRequest.HOT_PIXEL_MODE_HIGH_QUALITY)) {
+                captureBuilder.set(CaptureRequest.HOT_PIXEL_MODE, CaptureRequest.HOT_PIXEL_MODE_HIGH_QUALITY);
+            }
+            if (currentCapabilities.isHotPixelMapModeSupported()) {
+                captureBuilder.set(CaptureRequest.STATISTICS_HOT_PIXEL_MAP_MODE, true);
+            }
+            // 3. Chromatic aberration and shading correction
+            captureBuilder.set(CaptureRequest.COLOR_CORRECTION_ABERRATION_MODE, CaptureRequest.COLOR_CORRECTION_ABERRATION_MODE_HIGH_QUALITY);
+            captureBuilder.set(CaptureRequest.SHADING_MODE, CaptureRequest.SHADING_MODE_HIGH_QUALITY);
+
+            // ISP Quality: Edge enhancement and Tonemapping
+            if (currentCapabilities.isEdgeModeSupported(CaptureRequest.EDGE_MODE_HIGH_QUALITY)) {
+                captureBuilder.set(CaptureRequest.EDGE_MODE, CaptureRequest.EDGE_MODE_HIGH_QUALITY);
+            }
+            if (currentCapabilities.isTonemapModeSupported(CaptureRequest.TONEMAP_MODE_HIGH_QUALITY)) {
+                captureBuilder.set(CaptureRequest.TONEMAP_MODE, CaptureRequest.TONEMAP_MODE_HIGH_QUALITY);
+            }
+
+            // Dynamic Noise Reduction: Stock HQ vs Astro Star-Safe
+            if (noiseReductionProfile == NoiseReductionProfile.STAR_SAFE) {
+                if (currentCapabilities.isNoiseReductionModeSupported(CaptureRequest.NOISE_REDUCTION_MODE_MINIMAL)) {
+                    captureBuilder.set(CaptureRequest.NOISE_REDUCTION_MODE, CaptureRequest.NOISE_REDUCTION_MODE_MINIMAL);
+                } else if (currentCapabilities.isNoiseReductionModeSupported(CaptureRequest.NOISE_REDUCTION_MODE_FAST)) {
+                    captureBuilder.set(CaptureRequest.NOISE_REDUCTION_MODE, CaptureRequest.NOISE_REDUCTION_MODE_FAST);
+                } else {
+                    captureBuilder.set(CaptureRequest.NOISE_REDUCTION_MODE, CaptureRequest.NOISE_REDUCTION_MODE_HIGH_QUALITY);
+                }
+            } else {
+                if (currentCapabilities.isNoiseReductionModeSupported(CaptureRequest.NOISE_REDUCTION_MODE_HIGH_QUALITY)) {
+                    captureBuilder.set(CaptureRequest.NOISE_REDUCTION_MODE, CaptureRequest.NOISE_REDUCTION_MODE_HIGH_QUALITY);
+                }
+            }
+
+            // Orientation with safe null-checking
             int rotation = getDisplayRotation();
-            int sensorOrientation = currentCapabilities.getCharacteristics().get(CameraCharacteristics.SENSOR_ORIENTATION);
+            Integer sensorOrient = currentCapabilities.getCharacteristics().get(CameraCharacteristics.SENSOR_ORIENTATION);
+            int sensorOrientation = (sensorOrient != null) ? sensorOrient : 90;
             currentCaptureOrientation = getJpegOrientation(sensorOrientation, rotation);
             captureBuilder.set(CaptureRequest.JPEG_ORIENTATION, currentCaptureOrientation);
 
@@ -556,6 +669,43 @@ public class CameraController {
                 }
             });
 
+            // Watchdog timer: safety timeout if HAL drops a callback during long exposure
+            final long timeoutMs = exposureMs + 6000L;
+            if (captureWatchdogRunnable != null) {
+                mainHandler.removeCallbacks(captureWatchdogRunnable);
+            }
+            captureWatchdogRunnable = new Runnable() {
+                @Override
+                public void run() {
+                    if (isCapturing) {
+                        Log.w(TAG, "Capture watchdog timed out after " + timeoutMs + "ms! Resetting camera state.");
+                        isCapturing = false;
+                        pendingSavesCount = 0;
+                        synchronized (captureSyncObject) {
+                            if (pendingRawImage != null) {
+                                try { pendingRawImage.close(); } catch (Exception ignored) {}
+                                pendingRawImage = null;
+                            }
+                            pendingJpegBytes = null;
+                            pendingThumbnail = null;
+                            lastStillCaptureResult = null;
+                            isCaptureCompleted = false;
+                        }
+                        applySettingsToPreview();
+                        postError("Capture timed out. Camera pipeline was reset.");
+                        mainHandler.post(new Runnable() {
+                            @Override
+                            public void run() {
+                                if (eventListener != null) {
+                                    eventListener.onCaptureFinished();
+                                }
+                            }
+                        });
+                    }
+                }
+            };
+            mainHandler.postDelayed(captureWatchdogRunnable, timeoutMs);
+
             CameraCaptureSession.CaptureCallback captureCallback = new CameraCaptureSession.CaptureCallback() {
                 @Override
                 public void onCaptureCompleted(@NonNull CameraCaptureSession session,
@@ -563,6 +713,7 @@ public class CameraController {
                                                @NonNull TotalCaptureResult result) {
                     synchronized (captureSyncObject) {
                         lastStillCaptureResult = result;
+                        isCaptureCompleted = true;
                         checkAndProcessPendingCaptures();
                     }
                 }
@@ -571,9 +722,24 @@ public class CameraController {
                 public void onCaptureFailed(@NonNull CameraCaptureSession session,
                                             @NonNull CaptureRequest request,
                                             @NonNull CaptureFailure failure) {
+                    if (captureWatchdogRunnable != null) {
+                        mainHandler.removeCallbacks(captureWatchdogRunnable);
+                        captureWatchdogRunnable = null;
+                    }
                     isCapturing = false;
                     pendingSavesCount = 0;
+                    synchronized (captureSyncObject) {
+                        if (pendingRawImage != null) {
+                            try { pendingRawImage.close(); } catch (Exception ignored) {}
+                            pendingRawImage = null;
+                        }
+                        pendingJpegBytes = null;
+                        pendingThumbnail = null;
+                        lastStillCaptureResult = null;
+                        isCaptureCompleted = false;
+                    }
                     postError("Capture request failed: reason " + failure.getReason());
+                    applySettingsToPreview();
                     mainHandler.post(new Runnable() {
                         @Override
                         public void run() {
@@ -590,6 +756,10 @@ public class CameraController {
             captureSession.capture(captureBuilder.build(), captureCallback, backgroundHandler);
 
         } catch (CameraAccessException e) {
+            if (captureWatchdogRunnable != null) {
+                mainHandler.removeCallbacks(captureWatchdogRunnable);
+                captureWatchdogRunnable = null;
+            }
             isCapturing = false;
             pendingSavesCount = 0;
             postError("Failed to trigger photo capture: " + e.getMessage());
@@ -601,8 +771,33 @@ public class CameraController {
         public void onImageAvailable(ImageReader reader) {
             Image image = reader.acquireNextImage();
             if (image == null) return;
+
+            byte[] bytes = null;
+            Bitmap thumb = null;
+            try {
+                ByteBuffer buffer = image.getPlanes()[0].getBuffer();
+                bytes = new byte[buffer.remaining()];
+                buffer.get(bytes);
+
+                BitmapFactory.Options opts = new BitmapFactory.Options();
+                opts.inJustDecodeBounds = true;
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.length, opts);
+                int sample = 1;
+                while ((opts.outWidth / (sample * 2)) >= 256 && (opts.outHeight / (sample * 2)) >= 256) {
+                    sample *= 2;
+                }
+                opts.inJustDecodeBounds = false;
+                opts.inSampleSize = sample;
+                thumb = BitmapFactory.decodeByteArray(bytes, 0, bytes.length, opts);
+            } catch (Exception e) {
+                Log.e(TAG, "Error processing JPEG image plane", e);
+            } finally {
+                image.close();
+            }
+
             synchronized (captureSyncObject) {
-                pendingJpegImage = image;
+                pendingJpegBytes = bytes;
+                pendingThumbnail = thumb;
                 checkAndProcessPendingCaptures();
             }
         }
@@ -621,11 +816,19 @@ public class CameraController {
     };
 
     private void checkAndProcessPendingCaptures() {
+        // Both JPEG and RAW saves MUST wait for onCaptureCompleted (lastStillCaptureResult != null)
+        // so preview is never restarted prematurely before capture metadata is complete
+        if (!isCaptureCompleted || lastStillCaptureResult == null) {
+            return;
+        }
+
         // Save JPEG
-        if (pendingJpegImage != null) {
-            Image img = pendingJpegImage;
-            pendingJpegImage = null;
-            photoSaver.saveJpeg(img, currentCaptureOrientation, new PhotoSaver.OnSaveListener() {
+        if (requestJpegForDisk && pendingJpegBytes != null) {
+            final byte[] bytesToSave = pendingJpegBytes;
+            pendingJpegBytes = null;
+            requestJpegForDisk = false;
+
+            photoSaver.saveJpegBytes(bytesToSave, currentCaptureOrientation, new PhotoSaver.OnSaveListener() {
                 @Override
                 public void onPhotoSaved(Uri uri, String filename, boolean isRaw, long sizeBytes) {
                     handlePhotoSaved(uri, filename, isRaw);
@@ -639,13 +842,15 @@ public class CameraController {
             });
         }
 
-        // Save RAW when both Image and TotalCaptureResult are ready
-        if (pendingRawImage != null && lastStillCaptureResult != null) {
-            Image rawImg = pendingRawImage;
+        // Save RAW DNG
+        if (requestRawForDisk && pendingRawImage != null) {
+            final Image rawImg = pendingRawImage;
             pendingRawImage = null;
-            TotalCaptureResult res = lastStillCaptureResult;
+            requestRawForDisk = false;
+            final TotalCaptureResult res = lastStillCaptureResult;
+            final Bitmap thumb = pendingThumbnail;
 
-            photoSaver.saveRawDng(rawImg, currentCapabilities.getCharacteristics(), res, currentCaptureOrientation, new PhotoSaver.OnSaveListener() {
+            photoSaver.saveRawDng(rawImg, currentCapabilities.getCharacteristics(), res, currentCaptureOrientation, thumb, new PhotoSaver.OnSaveListener() {
                 @Override
                 public void onPhotoSaved(Uri uri, String filename, boolean isRaw, long sizeBytes) {
                     handlePhotoSaved(uri, filename, isRaw);
@@ -681,6 +886,20 @@ public class CameraController {
         if (pendingSavesCount <= 0) {
             pendingSavesCount = 0;
             isCapturing = false;
+
+            if (captureWatchdogRunnable != null) {
+                mainHandler.removeCallbacks(captureWatchdogRunnable);
+                captureWatchdogRunnable = null;
+            }
+
+            synchronized (captureSyncObject) {
+                pendingJpegBytes = null;
+                pendingThumbnail = null;
+                pendingRawImage = null;
+                lastStillCaptureResult = null;
+                isCaptureCompleted = false;
+            }
+
             // Resume preview
             applySettingsToPreview();
             mainHandler.post(new Runnable() {
@@ -850,6 +1069,10 @@ public class CameraController {
     }
 
     public void closeCamera() {
+        if (captureWatchdogRunnable != null) {
+            mainHandler.removeCallbacks(captureWatchdogRunnable);
+            captureWatchdogRunnable = null;
+        }
         try {
             cameraOpenCloseLock.acquire();
             if (captureSession != null) {

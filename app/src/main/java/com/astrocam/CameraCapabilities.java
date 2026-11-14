@@ -18,6 +18,7 @@ public class CameraCapabilities {
 
     private final String cameraId;
     private final CameraCharacteristics characteristics;
+    private final boolean isPhysical;
     private final int lensFacing;
     private final int hardwareLevel;
     private final boolean manualSensorSupported;
@@ -34,8 +35,13 @@ public class CameraCapabilities {
     private Size rawSize;
 
     public CameraCapabilities(String cameraId, CameraCharacteristics characteristics) {
+        this(cameraId, characteristics, false);
+    }
+
+    public CameraCapabilities(String cameraId, CameraCharacteristics characteristics, boolean isPhysical) {
         this.cameraId = cameraId;
         this.characteristics = characteristics;
+        this.isPhysical = isPhysical;
 
         Integer facing = characteristics.get(CameraCharacteristics.LENS_FACING);
         this.lensFacing = (facing != null) ? facing : CameraCharacteristics.LENS_FACING_BACK;
@@ -43,7 +49,7 @@ public class CameraCapabilities {
         Integer hwLevel = characteristics.get(CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL);
         this.hardwareLevel = (hwLevel != null) ? hwLevel : CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL_LEGACY;
 
-        // Check capabilities
+        // Check capabilities advertised by the HAL
         int[] caps = characteristics.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES);
         boolean manualSensor = false;
         boolean manualPost = false;
@@ -59,13 +65,31 @@ public class CameraCapabilities {
                 }
             }
         }
-        this.manualSensorSupported = manualSensor;
-        this.manualPostProcessingSupported = manualPost;
-        this.rawSupported = raw;
 
         // ISO & Exposure ranges
         this.isoRange = characteristics.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE);
         this.exposureTimeRangeNs = characteristics.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE);
+
+        // MediaTek / HAL compatibility:
+        // Many HALs (e.g. MediaTek Dimensity 7030 on Edge 40 Neo) do not list
+        // REQUEST_AVAILABLE_CAPABILITIES_MANUAL_SENSOR in the capabilities array of secondary/ultrawide
+        // lenses, yet fully support CONTROL_AE_MODE_OFF with valid sensitivity and exposure ranges.
+        boolean aeOffSupported = false;
+        int[] aeModes = characteristics.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_MODES);
+        if (aeModes != null) {
+            for (int mode : aeModes) {
+                if (mode == CameraMetadata.CONTROL_AE_MODE_OFF) {
+                    aeOffSupported = true;
+                    break;
+                }
+            }
+        }
+        if (!manualSensor && aeOffSupported && isoRange != null && exposureTimeRangeNs != null) {
+            manualSensor = true;
+        }
+        this.manualSensorSupported = manualSensor;
+        this.manualPostProcessingSupported = manualPost;
+        this.rawSupported = raw;
 
         // Focus
         this.minFocusDistance = characteristics.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE);
@@ -177,12 +201,80 @@ public class CameraCapabilities {
         return rawSize;
     }
 
+    public boolean isPhysical() {
+        return isPhysical;
+    }
+
     public String getDisplayName() {
         String facingStr = isBackFacing() ? "Rear" : "Front";
+        String typeStr = isPhysical ? " Sub-Cam" : "";
         if (rawSupported) {
-            return facingStr + " Cam (" + cameraId + ") [RAW]";
+            return facingStr + typeStr + " (" + cameraId + ") [RAW]";
         }
-        return facingStr + " Cam (" + cameraId + ")";
+        return facingStr + typeStr + " (" + cameraId + ")";
+    }
+
+    public boolean isOisSupported() {
+        int[] modes = characteristics.get(CameraCharacteristics.LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION);
+        if (modes == null) return false;
+        for (int mode : modes) {
+            if (mode == CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_ON) return true;
+        }
+        return false;
+    }
+
+    public boolean isNoiseReductionModeSupported(int mode) {
+        int[] modes = characteristics.get(CameraCharacteristics.NOISE_REDUCTION_AVAILABLE_NOISE_REDUCTION_MODES);
+        if (modes == null) return false;
+        for (int m : modes) {
+            if (m == mode) return true;
+        }
+        return false;
+    }
+
+    public boolean isEdgeModeSupported(int mode) {
+        int[] modes = characteristics.get(CameraCharacteristics.EDGE_AVAILABLE_EDGE_MODES);
+        if (modes == null) return false;
+        for (int m : modes) {
+            if (m == mode) return true;
+        }
+        return false;
+    }
+
+    public boolean isTonemapModeSupported(int mode) {
+        int[] modes = characteristics.get(CameraCharacteristics.TONEMAP_AVAILABLE_TONE_MAP_MODES);
+        if (modes == null) return false;
+        for (int m : modes) {
+            if (m == mode) return true;
+        }
+        return false;
+    }
+
+    public boolean isHotPixelModeSupported(int mode) {
+        int[] modes = characteristics.get(CameraCharacteristics.HOT_PIXEL_AVAILABLE_HOT_PIXEL_MODES);
+        if (modes == null) return false;
+        for (int m : modes) {
+            if (m == mode) return true;
+        }
+        return false;
+    }
+
+    public boolean isLensShadingMapModeSupported(int mode) {
+        int[] modes = characteristics.get(CameraCharacteristics.STATISTICS_INFO_AVAILABLE_LENS_SHADING_MAP_MODES);
+        if (modes == null) return false;
+        for (int m : modes) {
+            if (m == mode) return true;
+        }
+        return false;
+    }
+
+    public boolean isHotPixelMapModeSupported() {
+        boolean[] modes = characteristics.get(CameraCharacteristics.STATISTICS_INFO_AVAILABLE_HOT_PIXEL_MAP_MODES);
+        if (modes == null) return false;
+        for (boolean m : modes) {
+            if (m) return true;
+        }
+        return false;
     }
 
     public int getMinIso() {
@@ -198,11 +290,11 @@ public class CameraCapabilities {
     }
 
     public long getMaxExposureNs() {
-        // Astrophotography requires long exposure capabilities (e.g., up to 30 seconds).
+        // Astrophotography requires long exposure capabilities (e.g., up to 60 seconds).
         // Many Android HAL drivers restrict SENSOR_INFO_EXPOSURE_TIME_RANGE to a small preview value (e.g. 1/4s or 250ms),
         // yet still accept long exposure requests in still capture mode.
-        long halMax = (exposureTimeRangeNs != null) ? exposureTimeRangeNs.getUpper() : 30_000_000_000L;
-        return Math.max(halMax, 30_000_000_000L); // Ensure at least 30 seconds
+        long halMax = (exposureTimeRangeNs != null) ? exposureTimeRangeNs.getUpper() : 60_000_000_000L;
+        return Math.max(halMax, 60_000_000_000L); // Ensure at least 60 seconds
     }
 
     public boolean isAwbOffSupported() {
