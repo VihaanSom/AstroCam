@@ -214,58 +214,46 @@ public class CameraCapabilities {
         return facingStr + typeStr + " (" + cameraId + ")";
     }
 
-    public boolean isOisSupported() {
-        int[] modes = characteristics.get(CameraCharacteristics.LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION);
+    private boolean containsMode(CameraCharacteristics.Key<int[]> key, int mode) {
+        int[] modes = characteristics.get(key);
         if (modes == null) return false;
-        for (int mode : modes) {
-            if (mode == CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_ON) return true;
+        for (int m : modes) {
+            if (m == mode) return true;
         }
         return false;
+    }
+
+    public boolean isOisSupported() {
+        return containsMode(CameraCharacteristics.LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION,
+                CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_ON);
     }
 
     public boolean isNoiseReductionModeSupported(int mode) {
-        int[] modes = characteristics.get(CameraCharacteristics.NOISE_REDUCTION_AVAILABLE_NOISE_REDUCTION_MODES);
-        if (modes == null) return false;
-        for (int m : modes) {
-            if (m == mode) return true;
-        }
-        return false;
+        return containsMode(CameraCharacteristics.NOISE_REDUCTION_AVAILABLE_NOISE_REDUCTION_MODES, mode);
     }
 
     public boolean isEdgeModeSupported(int mode) {
-        int[] modes = characteristics.get(CameraCharacteristics.EDGE_AVAILABLE_EDGE_MODES);
-        if (modes == null) return false;
-        for (int m : modes) {
-            if (m == mode) return true;
-        }
-        return false;
+        return containsMode(CameraCharacteristics.EDGE_AVAILABLE_EDGE_MODES, mode);
     }
 
     public boolean isTonemapModeSupported(int mode) {
-        int[] modes = characteristics.get(CameraCharacteristics.TONEMAP_AVAILABLE_TONE_MAP_MODES);
-        if (modes == null) return false;
-        for (int m : modes) {
-            if (m == mode) return true;
-        }
-        return false;
+        return containsMode(CameraCharacteristics.TONEMAP_AVAILABLE_TONE_MAP_MODES, mode);
     }
 
     public boolean isHotPixelModeSupported(int mode) {
-        int[] modes = characteristics.get(CameraCharacteristics.HOT_PIXEL_AVAILABLE_HOT_PIXEL_MODES);
-        if (modes == null) return false;
-        for (int m : modes) {
-            if (m == mode) return true;
-        }
-        return false;
+        return containsMode(CameraCharacteristics.HOT_PIXEL_AVAILABLE_HOT_PIXEL_MODES, mode);
+    }
+
+    public boolean isAberrationModeSupported(int mode) {
+        return containsMode(CameraCharacteristics.COLOR_CORRECTION_AVAILABLE_ABERRATION_MODES, mode);
+    }
+
+    public boolean isShadingModeSupported(int mode) {
+        return containsMode(CameraCharacteristics.SHADING_AVAILABLE_MODES, mode);
     }
 
     public boolean isLensShadingMapModeSupported(int mode) {
-        int[] modes = characteristics.get(CameraCharacteristics.STATISTICS_INFO_AVAILABLE_LENS_SHADING_MAP_MODES);
-        if (modes == null) return false;
-        for (int m : modes) {
-            if (m == mode) return true;
-        }
-        return false;
+        return containsMode(CameraCharacteristics.STATISTICS_INFO_AVAILABLE_LENS_SHADING_MAP_MODES, mode);
     }
 
     public boolean isHotPixelMapModeSupported() {

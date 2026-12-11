@@ -2,6 +2,7 @@ package com.astrocam;
 
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 
 import java.util.Locale;
 
@@ -43,7 +44,8 @@ public class IntervalometerController {
 
     private Runnable countdownRunnable;
     private Runnable intervalWaitRunnable;
-    private int remainingIntervalWaitSec = 0;
+    private Runnable retryCaptureRunnable;
+    private long intervalEndElapsedMs = 0L;
 
     public IntervalometerController(CameraController cameraController) {
         this.cameraController = cameraController;
@@ -148,6 +150,36 @@ public class IntervalometerController {
             return;
         }
 
+        // Never start next exposure while previous RAW/JPEG write or capture is still active
+        if (cameraController.isCapturing()) {
+            setState(State.SAVING);
+            if (listener != null) {
+                long elapsedMs = System.currentTimeMillis() - sequenceStartTimeMs;
+                listener.onProgressUpdate(framesCaptured, totalFrames, elapsedMs,
+                        calculateEstimatedRemainingTime(elapsedMs),
+                        "Waiting for previous DNG save to finish…");
+            }
+            if (retryCaptureRunnable != null) {
+                handler.removeCallbacks(retryCaptureRunnable);
+            }
+            retryCaptureRunnable = new Runnable() {
+                @Override
+                public void run() {
+                    executeNextFrame();
+                }
+            };
+            handler.postDelayed(retryCaptureRunnable, 500L);
+            return;
+        }
+
+        if (!cameraController.isCameraReady()) {
+            if (listener != null) {
+                listener.onWarning("Camera unavailable. Intervalometer stopped safely.");
+            }
+            finishSequence(true);
+            return;
+        }
+
         setState(State.EXPOSING);
         lastFrameStartMs = System.currentTimeMillis();
 
@@ -165,7 +197,14 @@ public class IntervalometerController {
                     "Frame " + frameStr + expStr);
         }
 
-        cameraController.takePicture();
+        boolean started = cameraController.takePicture();
+        if (!started && isRunning) {
+            if (cameraController.isCapturing()) {
+                executeNextFrame();
+            } else {
+                finishSequence(true);
+            }
+        }
     }
 
     /**
@@ -198,10 +237,13 @@ public class IntervalometerController {
 
     private void startIntervalWait(final int secondsLeft) {
         setState(State.INTERVAL_WAIT);
-        remainingIntervalWaitSec = secondsLeft;
+        intervalEndElapsedMs = SystemClock.elapsedRealtime() + (secondsLeft * 1000L);
 
-        updateIntervalWaitProgress();
+        updateIntervalWaitProgress(secondsLeft);
 
+        if (intervalWaitRunnable != null) {
+            handler.removeCallbacks(intervalWaitRunnable);
+        }
         intervalWaitRunnable = new Runnable() {
             @Override
             public void run() {
@@ -210,26 +252,27 @@ public class IntervalometerController {
                     return;
                 }
 
-                remainingIntervalWaitSec--;
-                if (remainingIntervalWaitSec > 0) {
-                    updateIntervalWaitProgress();
-                    handler.postDelayed(this, 1000);
+                long remainingMs = intervalEndElapsedMs - SystemClock.elapsedRealtime();
+                if (remainingMs > 100L) {
+                    int secLeft = (int) Math.ceil(remainingMs / 1000.0);
+                    updateIntervalWaitProgress(secLeft);
+                    handler.postDelayed(this, Math.min(1000L, remainingMs));
                 } else {
                     executeNextFrame();
                 }
             }
         };
-        handler.postDelayed(intervalWaitRunnable, 1000);
+        handler.postDelayed(intervalWaitRunnable, Math.min(1000L, secondsLeft * 1000L));
     }
 
-    private void updateIntervalWaitProgress() {
+    private void updateIntervalWaitProgress(int remainingSec) {
         long elapsedMs = System.currentTimeMillis() - sequenceStartTimeMs;
         long estimatedRemainingMs = calculateEstimatedRemainingTime(elapsedMs);
 
         String frameStr = (totalFrames > 0) ? (framesCaptured + " / " + totalFrames) : (framesCaptured + " / ∞");
         if (listener != null) {
             listener.onProgressUpdate(framesCaptured, totalFrames, elapsedMs, estimatedRemainingMs,
-                    "Captured " + frameStr + " • Next in " + remainingIntervalWaitSec + "s");
+                    "Captured " + frameStr + " • Next in " + remainingSec + "s");
         }
     }
 
@@ -252,15 +295,7 @@ public class IntervalometerController {
         isStopping = true;
         setState(State.STOPPING);
 
-        // Cancel countdown or interval wait immediately
-        if (countdownRunnable != null) {
-            handler.removeCallbacks(countdownRunnable);
-            countdownRunnable = null;
-        }
-        if (intervalWaitRunnable != null) {
-            handler.removeCallbacks(intervalWaitRunnable);
-            intervalWaitRunnable = null;
-        }
+        cancelPendingCallbacks();
 
         // If camera is not currently exposing, finish right away
         if (!cameraController.isCapturing()) {
@@ -274,11 +309,7 @@ public class IntervalometerController {
         }
     }
 
-    private void finishSequence(boolean cancelled) {
-        isRunning = false;
-        isStopping = false;
-        setState(State.IDLE);
-
+    private void cancelPendingCallbacks() {
         if (countdownRunnable != null) {
             handler.removeCallbacks(countdownRunnable);
             countdownRunnable = null;
@@ -287,6 +318,18 @@ public class IntervalometerController {
             handler.removeCallbacks(intervalWaitRunnable);
             intervalWaitRunnable = null;
         }
+        if (retryCaptureRunnable != null) {
+            handler.removeCallbacks(retryCaptureRunnable);
+            retryCaptureRunnable = null;
+        }
+    }
+
+    private void finishSequence(boolean cancelled) {
+        isRunning = false;
+        isStopping = false;
+        setState(State.IDLE);
+
+        cancelPendingCallbacks();
 
         if (listener != null) {
             listener.onSequenceFinished(framesCaptured, cancelled);

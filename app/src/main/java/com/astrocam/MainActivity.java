@@ -1,9 +1,11 @@
 package com.astrocam;
 
 import android.Manifest;
+import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.DialogInterface;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.pm.PackageManager;
 import android.content.res.Configuration;
 import android.graphics.Bitmap;
@@ -14,6 +16,7 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.CountDownTimer;
+import android.os.PowerManager;
 import android.os.VibrationEffect;
 import android.os.Vibrator;
 import android.view.KeyEvent;
@@ -41,6 +44,8 @@ import java.io.InputStream;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 public class MainActivity extends AppCompatActivity {
 
@@ -125,23 +130,44 @@ public class MainActivity extends AppCompatActivity {
     private RelativeLayout layoutSingleShutter;
     private FrameLayout btnShutterTrigger;
     private ImageView ivLastPhotoThumbnail;
+    private TextView btnDimScreenSingle;
+    private TextView btnDimScreenInterval;
     private LinearLayout layoutIntervalTrigger;
     private Button btnIntervalAction;
+
+    // Night Dim Mode Overlay
+    private FrameLayout overlayDimScreen;
+    private TextView tvDimStatus;
+    private TextView btnWakeScreen;
 
     // Core Controllers
     private PhotoSaver photoSaver;
     private CameraController cameraController;
     private IntervalometerController intervalometerController;
     private Vibrator vibrator;
+    private PowerManager powerManager;
+    private final ExecutorService thumbnailExecutor = Executors.newSingleThreadExecutor();
 
     private enum ActiveDrawer {
         NONE, ISO, SHUTTER, FOCUS, WB
     }
     private ActiveDrawer currentDrawer = ActiveDrawer.NONE;
     private boolean isIntervalMode = false;
+    private boolean isDimMode = false;
+    private boolean isPowerSaveActive = false;
+    private float savedScreenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE;
+    private String halClampedWarning = null;
 
     private Uri lastSavedUri;
     private CountDownTimer exposureCountdownTimer;
+
+    private final BroadcastReceiver powerSaveReceiver = new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context context, Intent intent) {
+            refreshPowerSaveState();
+        }
+    };
+    private boolean isPowerSaveReceiverRegistered = false;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -161,12 +187,14 @@ public class MainActivity extends AppCompatActivity {
         android.util.Log.i("AstroCam", "MainActivity onCreate started");
 
         vibrator = (Vibrator) getSystemService(Context.VIBRATOR_SERVICE);
+        powerManager = (PowerManager) getSystemService(Context.POWER_SERVICE);
         photoSaver = new PhotoSaver(this);
         cameraController = new CameraController(this, photoSaver);
         intervalometerController = new IntervalometerController(cameraController);
 
         initViews();
         setupListeners();
+        refreshPowerSaveState();
         updateAllSettingLabels();
         updateHudDisplay();
     }
@@ -251,12 +279,18 @@ public class MainActivity extends AppCompatActivity {
         tvIntervalProgressTime = findViewById(R.id.tv_interval_progress_time);
         pbIntervalProgress = findViewById(R.id.pb_interval_progress);
         tvIntervalRunningStatus = findViewById(R.id.tv_interval_running_status);
+        btnDimScreenInterval = findViewById(R.id.btn_dim_screen_interval);
 
         layoutSingleShutter = findViewById(R.id.layout_single_shutter);
         btnShutterTrigger = findViewById(R.id.btn_shutter_trigger);
         ivLastPhotoThumbnail = findViewById(R.id.iv_last_photo_thumbnail);
+        btnDimScreenSingle = findViewById(R.id.btn_dim_screen_single);
         layoutIntervalTrigger = findViewById(R.id.layout_interval_trigger);
         btnIntervalAction = findViewById(R.id.btn_interval_action);
+
+        overlayDimScreen = findViewById(R.id.overlay_dim_screen);
+        tvDimStatus = findViewById(R.id.tv_dim_status);
+        btnWakeScreen = findViewById(R.id.btn_wake_screen);
     }
 
     private void setupListeners() {
@@ -605,11 +639,40 @@ public class MainActivity extends AppCompatActivity {
             @Override
             public void onClick(View v) {
                 triggerTactileHaptic();
+                halClampedWarning = null;
                 tvCaptureStatus.setText("Exposing…");
                 tvCaptureStatus.setTextColor(ContextCompat.getColor(MainActivity.this, R.color.accent_amber));
                 btnShutterTrigger.setEnabled(false);
                 btnShutterTrigger.setAlpha(0.5f);
-                cameraController.takePicture();
+                if (!cameraController.takePicture()) {
+                    tvCaptureStatus.setText("READY");
+                    tvCaptureStatus.setTextColor(ContextCompat.getColor(MainActivity.this, R.color.accent_green));
+                    btnShutterTrigger.setEnabled(true);
+                    btnShutterTrigger.setAlpha(1.0f);
+                }
+            }
+        });
+
+        // Night Dim Display toggles
+        btnDimScreenSingle.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                triggerTactileHaptic();
+                setDimDisplay(true);
+            }
+        });
+        btnDimScreenInterval.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                triggerTactileHaptic();
+                setDimDisplay(true);
+            }
+        });
+        btnWakeScreen.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                triggerTactileHaptic();
+                setDimDisplay(false);
             }
         });
 
@@ -621,6 +684,7 @@ public class MainActivity extends AppCompatActivity {
                 if (intervalometerController.isRunning()) {
                     intervalometerController.stopSequence();
                 } else {
+                    halClampedWarning = null;
                     intervalometerController.startSequence();
                 }
             }
@@ -658,7 +722,7 @@ public class MainActivity extends AppCompatActivity {
 
             @Override
             public void onPreviewFrameResult(int iso, long exposureNs, float focusDistance) {
-                // Keep HUD synced
+                // Intentionally lightweight (throttled to <= 1 Hz in CameraController)
             }
 
             @Override
@@ -667,10 +731,28 @@ public class MainActivity extends AppCompatActivity {
             }
 
             @Override
+            public void onCaptureMetadata(int appliedIso, long appliedExposureNs, float appliedFocusDistance, boolean oisActive) {
+                long requestedExpNs = cameraController.getCurrentExposureNs();
+                if (requestedExpNs >= 1_000_000_000L && appliedExposureNs > 0
+                        && appliedExposureNs < (long) (requestedExpNs * 0.75)) {
+                    halClampedWarning = "HAL max: " + formatShutterSpeed(appliedExposureNs);
+                } else {
+                    halClampedWarning = null;
+                }
+                updateHudDisplay();
+            }
+
+            @Override
             public void onCaptureSaved(Uri uri, String filename, boolean isRaw) {
                 lastSavedUri = uri;
-                updateThumbnail(uri);
-                Toast.makeText(MainActivity.this, "Saved: " + filename, Toast.LENGTH_SHORT).show();
+                // Avoid decoding raw Bayer DNG streams or churning bitmaps during dim/power-save interval sessions
+                boolean skipThumbDecode = isRaw || (intervalometerController.isRunning() && (isDimMode || isPowerSaveActive));
+                if (!skipThumbDecode) {
+                    updateThumbnail(uri);
+                }
+                if (!intervalometerController.isRunning()) {
+                    Toast.makeText(MainActivity.this, "Saved: " + filename, Toast.LENGTH_SHORT).show();
+                }
             }
 
             @Override
@@ -682,6 +764,9 @@ public class MainActivity extends AppCompatActivity {
                 tvCaptureStatus.setTextColor(ContextCompat.getColor(MainActivity.this, R.color.accent_green));
                 btnShutterTrigger.setEnabled(true);
                 btnShutterTrigger.setAlpha(1.0f);
+                if (isDimMode) {
+                    updateDimOverlayStatus("READY");
+                }
 
                 if (intervalometerController.isRunning()) {
                     intervalometerController.onCameraCaptureFinished();
@@ -690,11 +775,17 @@ public class MainActivity extends AppCompatActivity {
 
             @Override
             public void onError(String message) {
+                if (exposureCountdownTimer != null) {
+                    exposureCountdownTimer.cancel();
+                }
                 tvCaptureStatus.setText("ERROR");
                 tvCaptureStatus.setTextColor(ContextCompat.getColor(MainActivity.this, R.color.accent_red));
                 Toast.makeText(MainActivity.this, message, Toast.LENGTH_LONG).show();
                 btnShutterTrigger.setEnabled(true);
                 btnShutterTrigger.setAlpha(1.0f);
+                if (isDimMode) {
+                    updateDimOverlayStatus("ERROR: " + message);
+                }
             }
         });
 
@@ -741,10 +832,15 @@ public class MainActivity extends AppCompatActivity {
                 }
 
                 String frameStr = (totalFrames > 0) ? (currentFrame + " / " + totalFrames) : (currentFrame + " / ∞");
-                tvIntervalProgressFrames.setText(frameStr);
-
                 String elapsedStr = formatTime(elapsedMs);
                 String remStr = (totalFrames > 0) ? formatTime(estimatedRemainingMs) : "--:--";
+
+                if (isDimMode) {
+                    updateDimOverlayStatus(frameStr + "\n" + statusMessage + "\nElapsed: " + elapsedStr + " • Left: ~" + remStr);
+                    return;
+                }
+
+                tvIntervalProgressFrames.setText(frameStr);
                 tvIntervalProgressTime.setText("Elapsed: " + elapsedStr + " • Left: ~" + remStr);
 
                 if (totalFrames > 0) {
@@ -762,6 +858,9 @@ public class MainActivity extends AppCompatActivity {
                 btnIntervalAction.setEnabled(true);
                 String msg = cancelled ? "Sequence cancelled after " + completedFrames + " frames." :
                         "Sequence complete! Captured " + completedFrames + " frames.";
+                if (isDimMode) {
+                    updateDimOverlayStatus(msg);
+                }
                 Toast.makeText(MainActivity.this, msg, Toast.LENGTH_LONG).show();
             }
 
@@ -1232,7 +1331,72 @@ public class MainActivity extends AppCompatActivity {
         String nrStr = (cameraController.getNoiseReductionProfile() == CameraController.NoiseReductionProfile.STOCK_HQ)
                 ? "HQ NR" : "Star-Safe";
 
-        tvHudStatus.setText(isoStr + " • " + expStr + " • " + focusStr + " • " + wbStr + " • " + formatStr + " • " + nrStr);
+        StringBuilder sb = new StringBuilder();
+        sb.append(isoStr).append(" • ")
+          .append(expStr).append(" • ")
+          .append(focusStr).append(" • ")
+          .append(wbStr).append(" • ")
+          .append(formatStr).append(" • ")
+          .append(nrStr);
+        if (isPowerSaveActive) {
+            sb.append(" • PWR SAVE");
+        }
+        if (halClampedWarning != null) {
+            sb.append(" • ").append(halClampedWarning);
+        }
+
+        tvHudStatus.setText(sb.toString());
+    }
+
+    private void refreshPowerSaveState() {
+        boolean active = (powerManager != null && powerManager.isPowerSaveMode());
+        if (active != isPowerSaveActive) {
+            isPowerSaveActive = active;
+            updateHudDisplay();
+        } else {
+            isPowerSaveActive = active;
+        }
+    }
+
+    private void setDimDisplay(boolean dim) {
+        if (isDimMode == dim) return;
+        isDimMode = dim;
+
+        WindowManager.LayoutParams lp = getWindow().getAttributes();
+        if (dim) {
+            savedScreenBrightness = lp.screenBrightness;
+            lp.screenBrightness = 0.01f;
+            getWindow().setAttributes(lp);
+
+            // Keeping TextureView INVISIBLE preserves SurfaceTexture without reconfiguring CameraCaptureSession
+            if (textureView != null) {
+                textureView.setVisibility(View.INVISIBLE);
+            }
+            closeDrawer();
+            overlayDimScreen.setVisibility(View.VISIBLE);
+            updateDimOverlayStatus(tvCaptureStatus.getText().toString());
+        } else {
+            lp.screenBrightness = savedScreenBrightness;
+            getWindow().setAttributes(lp);
+
+            overlayDimScreen.setVisibility(View.GONE);
+            if (textureView != null) {
+                textureView.setVisibility(View.VISIBLE);
+                if (textureView.getWidth() > 0 && textureView.getHeight() > 0) {
+                    cameraController.configureTransform(textureView.getWidth(), textureView.getHeight());
+                }
+            }
+            updateHudDisplay();
+        }
+    }
+
+    private void updateDimOverlayStatus(String status) {
+        if (tvDimStatus == null) return;
+        if (isPowerSaveActive) {
+            tvDimStatus.setText(status + "\n[Battery Saver Active • Quality Locked]");
+        } else {
+            tvDimStatus.setText(status);
+        }
     }
 
     private void checkIntervalSettingsWarning() {
@@ -1251,36 +1415,82 @@ public class MainActivity extends AppCompatActivity {
         }
 
         if (totalDurationMs >= 1000) {
-            exposureCountdownTimer = new CountDownTimer(totalDurationMs, 200) {
+            // Update at 1 Hz (instead of 5 Hz) to avoid unnecessary main-thread UI redraws
+            exposureCountdownTimer = new CountDownTimer(totalDurationMs, 1000) {
                 @Override
                 public void onTick(long millisUntilFinished) {
-                    double secLeft = millisUntilFinished / 1000.0;
-                    tvCaptureStatus.setText(String.format(Locale.US, "Exposing… %.1fs", secLeft));
+                    long secLeft = (long) Math.ceil(millisUntilFinished / 1000.0);
+                    String text = "Exposing… " + secLeft + "s";
+                    if (isDimMode) {
+                        updateDimOverlayStatus(text);
+                    } else {
+                        tvCaptureStatus.setText(text);
+                    }
                 }
 
                 @Override
                 public void onFinish() {
-                    tvCaptureStatus.setText("Saving…");
+                    if (isDimMode) {
+                        updateDimOverlayStatus("Saving…");
+                    } else {
+                        tvCaptureStatus.setText("Saving…");
+                    }
                 }
             }.start();
         } else {
-            tvCaptureStatus.setText("Processing…");
+            if (isDimMode) {
+                updateDimOverlayStatus("Processing…");
+            } else {
+                tvCaptureStatus.setText("Processing…");
+            }
         }
     }
 
-    private void updateThumbnail(Uri imageUri) {
-        try {
-            InputStream is = getContentResolver().openInputStream(imageUri);
-            if (is != null) {
-                BitmapFactory.Options opts = new BitmapFactory.Options();
-                opts.inSampleSize = 8; // downsample for memory efficiency
-                Bitmap bm = BitmapFactory.decodeStream(is, null, opts);
-                is.close();
-                if (bm != null) {
-                    ivLastPhotoThumbnail.setImageBitmap(bm);
+    private void updateThumbnail(final Uri imageUri) {
+        if (imageUri == null || thumbnailExecutor.isShutdown()) return;
+        thumbnailExecutor.execute(new Runnable() {
+            @Override
+            public void run() {
+                Bitmap decoded = null;
+                try {
+                    BitmapFactory.Options boundsOpts = new BitmapFactory.Options();
+                    boundsOpts.inJustDecodeBounds = true;
+                    try (InputStream boundsStream = getContentResolver().openInputStream(imageUri)) {
+                        if (boundsStream == null) return;
+                        BitmapFactory.decodeStream(boundsStream, null, boundsOpts);
+                    }
+
+                    int sample = 1;
+                    while ((boundsOpts.outWidth / (sample * 2)) >= 128
+                            && (boundsOpts.outHeight / (sample * 2)) >= 128) {
+                        sample *= 2;
+                    }
+
+                    BitmapFactory.Options decodeOpts = new BitmapFactory.Options();
+                    decodeOpts.inSampleSize = sample;
+                    try (InputStream imgStream = getContentResolver().openInputStream(imageUri)) {
+                        if (imgStream != null) {
+                            decoded = BitmapFactory.decodeStream(imgStream, null, decodeOpts);
+                        }
+                    }
+                } catch (Exception ignored) {
+                }
+
+                final Bitmap finalBm = decoded;
+                if (finalBm != null) {
+                    runOnUiThread(new Runnable() {
+                        @Override
+                        public void run() {
+                            if (!isFinishing() && !isDestroyed()) {
+                                ivLastPhotoThumbnail.setImageBitmap(finalBm);
+                            } else {
+                                finalBm.recycle();
+                            }
+                        }
+                    });
                 }
             }
-        } catch (Exception ignored) {}
+        });
     }
 
     private String formatTime(long millis) {
@@ -1335,6 +1545,11 @@ public class MainActivity extends AppCompatActivity {
     @Override
     protected void onResume() {
         super.onResume();
+        refreshPowerSaveState();
+        if (!isPowerSaveReceiverRegistered) {
+            registerReceiver(powerSaveReceiver, new IntentFilter(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED));
+            isPowerSaveReceiverRegistered = true;
+        }
         cameraController.startBackgroundThread();
 
         boolean perm = hasRequiredPermissions();
@@ -1352,16 +1567,36 @@ public class MainActivity extends AppCompatActivity {
 
     @Override
     protected void onPause() {
+        if (isPowerSaveReceiverRegistered) {
+            try {
+                unregisterReceiver(powerSaveReceiver);
+            } catch (IllegalArgumentException ignored) {}
+            isPowerSaveReceiverRegistered = false;
+        }
+        if (isDimMode) {
+            setDimDisplay(false);
+        }
+        if (exposureCountdownTimer != null) {
+            exposureCountdownTimer.cancel();
+            exposureCountdownTimer = null;
+        }
         if (intervalometerController.isRunning()) {
             intervalometerController.stopSequence();
         }
         cameraController.closeCamera();
         cameraController.stopBackgroundThread();
+        btnShutterTrigger.setEnabled(true);
+        btnShutterTrigger.setAlpha(1.0f);
+        tvCaptureStatus.setText("READY");
+        tvCaptureStatus.setTextColor(ContextCompat.getColor(this, R.color.accent_green));
         super.onPause();
     }
 
     @Override
     protected void onDestroy() {
+        cameraController.setEventListener(null);
+        intervalometerController.setListener(null);
+        thumbnailExecutor.shutdown();
         photoSaver.release();
         super.onDestroy();
     }
