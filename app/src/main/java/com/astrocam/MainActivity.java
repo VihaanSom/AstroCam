@@ -1,6 +1,8 @@
 package com.astrocam;
 
 import android.Manifest;
+import android.app.Activity;
+import android.content.ActivityNotFoundException;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.DialogInterface;
@@ -17,6 +19,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.CountDownTimer;
 import android.os.PowerManager;
+import android.os.SystemClock;
 import android.os.VibrationEffect;
 import android.os.Vibrator;
 import android.view.KeyEvent;
@@ -34,11 +37,16 @@ import android.widget.SeekBar;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import androidx.activity.result.ActivityResult;
+import androidx.activity.result.ActivityResultCallback;
+import androidx.activity.result.ActivityResultLauncher;
+import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.annotation.NonNull;
 import androidx.appcompat.app.AlertDialog;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.app.ActivityCompat;
 import androidx.core.content.ContextCompat;
+import androidx.documentfile.provider.DocumentFile;
 
 import java.io.InputStream;
 import java.util.ArrayList;
@@ -56,6 +64,7 @@ public class MainActivity extends AppCompatActivity {
     private TextView btnNrMode;
     private TextView btnFormatSwitch;
     private TextView tvHudStatus;
+    private TextView btnStorageLocation;
     private TextView tvCountdownOverlay;
     private TextView tvCaptureStatus;
 
@@ -160,6 +169,9 @@ public class MainActivity extends AppCompatActivity {
 
     private Uri lastSavedUri;
     private CountDownTimer exposureCountdownTimer;
+    private ActivityResultLauncher<Intent> openDocumentTreeLauncher;
+    private long lastFallbackToastElapsedMs = 0L;
+    private static final long FALLBACK_TOAST_THROTTLE_MS = 10_000L;
 
     private final BroadcastReceiver powerSaveReceiver = new BroadcastReceiver() {
         @Override
@@ -192,11 +204,27 @@ public class MainActivity extends AppCompatActivity {
         cameraController = new CameraController(this, photoSaver);
         intervalometerController = new IntervalometerController(cameraController);
 
+        openDocumentTreeLauncher = registerForActivityResult(
+                new ActivityResultContracts.StartActivityForResult(),
+                new ActivityResultCallback<ActivityResult>() {
+                    @Override
+                    public void onActivityResult(ActivityResult result) {
+                        if (result.getResultCode() == Activity.RESULT_OK && result.getData() != null) {
+                            Uri treeUri = result.getData().getData();
+                            if (treeUri != null) {
+                                handlePickedTreeUri(treeUri);
+                            }
+                        }
+                    }
+                }
+        );
+
         initViews();
         setupListeners();
         refreshPowerSaveState();
         updateAllSettingLabels();
         updateHudDisplay();
+        updateStorageLocationBadge();
     }
 
     private void initViews() {
@@ -219,6 +247,7 @@ public class MainActivity extends AppCompatActivity {
         btnNrMode = findViewById(R.id.btn_nr_mode);
         btnFormatSwitch = findViewById(R.id.btn_format_switch);
         tvHudStatus = findViewById(R.id.tv_hud_status);
+        btnStorageLocation = findViewById(R.id.btn_storage_location);
         tvCountdownOverlay = findViewById(R.id.tv_countdown_overlay);
         tvCaptureStatus = findViewById(R.id.tv_capture_status);
 
@@ -331,6 +360,32 @@ public class MainActivity extends AppCompatActivity {
             public void onClick(View v) {
                 triggerTactileHaptic();
                 toggleNoiseReductionProfile();
+            }
+        });
+
+        // Storage location selector
+        btnStorageLocation.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                if (intervalometerController.isRunning() || cameraController.isCapturing()) {
+                    Toast.makeText(MainActivity.this, R.string.storage_active_capture_guard, Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                showStorageLocationDialog();
+            }
+        });
+
+        photoSaver.setFallbackListener(new PhotoSaver.FallbackListener() {
+            @Override
+            public void onFallbackToDefaultStorage(String filename, boolean isRaw, String reason) {
+                updateStorageLocationBadge();
+                long now = SystemClock.elapsedRealtime();
+                if (lastFallbackToastElapsedMs == 0L || (now - lastFallbackToastElapsedMs) >= FALLBACK_TOAST_THROTTLE_MS) {
+                    lastFallbackToastElapsedMs = now;
+                    Toast.makeText(MainActivity.this,
+                            getString(R.string.storage_fallback_toast, filename),
+                            Toast.LENGTH_LONG).show();
+                }
             }
         });
 
@@ -1286,6 +1341,162 @@ public class MainActivity extends AppCompatActivity {
                 .show();
     }
 
+    private void showStorageLocationDialog() {
+        final StorageLocationStore store = photoSaver.getStorageLocationStore();
+        final String currentUri = store.getTreeUri();
+
+        String statusMessage;
+        if (currentUri == null || currentUri.isEmpty()) {
+            statusMessage = getString(R.string.storage_dialog_status_internal);
+        } else {
+            String folderName = getResolvedFolderName(store);
+            if (photoSaver.isExternalLocationAvailable()) {
+                statusMessage = getString(R.string.storage_dialog_status_external_available, folderName);
+            } else {
+                statusMessage = getString(R.string.storage_dialog_status_external_unavailable, folderName);
+            }
+        }
+
+        new AlertDialog.Builder(this)
+                .setTitle(R.string.storage_dialog_title)
+                .setMessage(statusMessage)
+                .setPositiveButton(R.string.storage_action_choose_folder, new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        if (intervalometerController.isRunning() || cameraController.isCapturing()) {
+                            Toast.makeText(MainActivity.this, R.string.storage_active_capture_guard, Toast.LENGTH_SHORT).show();
+                            return;
+                        }
+                        launchFolderPicker();
+                    }
+                })
+                .setNeutralButton(R.string.storage_action_use_default, new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        if (intervalometerController.isRunning() || cameraController.isCapturing()) {
+                            Toast.makeText(MainActivity.this, R.string.storage_active_capture_guard, Toast.LENGTH_SHORT).show();
+                            return;
+                        }
+                        resetToDefaultStorage();
+                    }
+                })
+                .setNegativeButton(R.string.storage_action_cancel, null)
+                .show();
+    }
+
+    private void launchFolderPicker() {
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
+                | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+        try {
+            openDocumentTreeLauncher.launch(intent);
+        } catch (ActivityNotFoundException e) {
+            Toast.makeText(this, R.string.storage_picker_unavailable, Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private void handlePickedTreeUri(@NonNull Uri treeUri) {
+        final int takeFlags = Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION;
+        try {
+            getContentResolver().takePersistableUriPermission(treeUri, takeFlags);
+        } catch (SecurityException e) {
+            Toast.makeText(this, R.string.storage_unpersistable_uri_error, Toast.LENGTH_LONG).show();
+            updateStorageLocationBadge();
+            return;
+        }
+
+        StorageLocationStore store = photoSaver.getStorageLocationStore();
+        String previousUri = store.getTreeUri();
+        String newUriStr = treeUri.toString();
+        if (previousUri != null && !previousUri.equals(newUriStr)) {
+            releasePersistableUriPermissionQuietly(previousUri);
+        }
+
+        String displayName = extractFolderDisplayName(treeUri);
+        store.setLocation(newUriStr, displayName);
+        lastFallbackToastElapsedMs = 0L;
+        updateStorageLocationBadge();
+        Toast.makeText(this, getString(R.string.storage_selected_toast, displayName), Toast.LENGTH_SHORT).show();
+    }
+
+    private void resetToDefaultStorage() {
+        StorageLocationStore store = photoSaver.getStorageLocationStore();
+        String previousUri = store.getTreeUri();
+        if (previousUri != null) {
+            releasePersistableUriPermissionQuietly(previousUri);
+        }
+        store.clear();
+        lastFallbackToastElapsedMs = 0L;
+        updateStorageLocationBadge();
+        Toast.makeText(this, R.string.storage_reset_toast, Toast.LENGTH_SHORT).show();
+    }
+
+    private void releasePersistableUriPermissionQuietly(String uriString) {
+        if (uriString == null || uriString.isEmpty()) return;
+        try {
+            Uri uri = Uri.parse(uriString);
+            getContentResolver().releasePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+            );
+        } catch (Exception ignored) {
+        }
+    }
+
+    private String extractFolderDisplayName(@NonNull Uri treeUri) {
+        try {
+            DocumentFile doc = DocumentFile.fromTreeUri(this, treeUri);
+            if (doc != null) {
+                String name = doc.getName();
+                if (name != null && !name.trim().isEmpty()) {
+                    return name.trim();
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        String lastSegment = treeUri.getLastPathSegment();
+        if (lastSegment != null && !lastSegment.trim().isEmpty()) {
+            int colonIdx = lastSegment.lastIndexOf(':');
+            if (colonIdx >= 0 && colonIdx + 1 < lastSegment.length()) {
+                String sub = lastSegment.substring(colonIdx + 1).trim();
+                if (!sub.isEmpty()) {
+                    int slashIdx = sub.lastIndexOf('/');
+                    return (slashIdx >= 0 && slashIdx + 1 < sub.length()) ? sub.substring(slashIdx + 1) : sub;
+                }
+            }
+            return lastSegment.trim();
+        }
+        return getString(R.string.storage_folder_default_name);
+    }
+
+    private String getResolvedFolderName(@NonNull StorageLocationStore store) {
+        String name = store.getDisplayName();
+        if (name != null && !name.trim().isEmpty()) {
+            return name.trim();
+        }
+        return getString(R.string.storage_folder_default_name);
+    }
+
+    private void updateStorageLocationBadge() {
+        if (btnStorageLocation == null || photoSaver == null) return;
+        StorageLocationStore store = photoSaver.getStorageLocationStore();
+        String treeUri = store.getTreeUri();
+        if (treeUri == null || treeUri.isEmpty()) {
+            btnStorageLocation.setText(R.string.storage_location_internal);
+            btnStorageLocation.setTextColor(ContextCompat.getColor(this, R.color.text_secondary));
+        } else {
+            String folderName = getResolvedFolderName(store);
+            if (photoSaver.isExternalLocationAvailable()) {
+                btnStorageLocation.setText(getString(R.string.storage_location_folder, folderName));
+                btnStorageLocation.setTextColor(ContextCompat.getColor(this, R.color.accent_cyan));
+            } else {
+                btnStorageLocation.setText(getString(R.string.storage_location_fallback, folderName));
+                btnStorageLocation.setTextColor(ContextCompat.getColor(this, R.color.accent_amber));
+            }
+        }
+    }
+
     private void toggleNoiseReductionProfile() {
         if (cameraController.getNoiseReductionProfile() == CameraController.NoiseReductionProfile.STOCK_HQ) {
             cameraController.setNoiseReductionProfile(CameraController.NoiseReductionProfile.STAR_SAFE);
@@ -1546,6 +1757,7 @@ public class MainActivity extends AppCompatActivity {
     protected void onResume() {
         super.onResume();
         refreshPowerSaveState();
+        updateStorageLocationBadge();
         if (!isPowerSaveReceiverRegistered) {
             registerReceiver(powerSaveReceiver, new IntentFilter(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED));
             isPowerSaveReceiverRegistered = true;

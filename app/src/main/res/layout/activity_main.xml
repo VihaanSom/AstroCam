@@ -98,6 +98,27 @@
         app:layout_constraintStart_toStartOf="parent"
         app:layout_constraintEnd_toEndOf="parent" />
 
+    <!-- Compact Save Location Badge / Selector -->
+    <TextView
+        android:id="@+id/btn_storage_location"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="6dp"
+        android:maxWidth="260dp"
+        android:singleLine="true"
+        android:ellipsize="end"
+        android:background="@drawable/bg_hud_badge"
+        android:text="@string/storage_location_internal"
+        android:textColor="@color/text_secondary"
+        android:textSize="11sp"
+        android:fontFamily="monospace"
+        android:gravity="center"
+        android:clickable="true"
+        android:focusable="true"
+        app:layout_constraintTop_toBottomOf="@id/tv_hud_status"
+        app:layout_constraintStart_toStartOf="parent"
+        app:layout_constraintEnd_toEndOf="parent" />
+
     <!-- Center Countdown / Exposure Notice Overlay -->
     <TextView
         android:id="@+id/tv_countdown_overlay"

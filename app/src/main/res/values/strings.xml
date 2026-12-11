@@ -28,4 +28,23 @@
     <string name="capturing">Capturing…</string>
     <string name="saving">Saving…</string>
     <string name="ready">READY</string>
+
+    <!-- Save Location Picker & Fallback -->
+    <string name="storage_location_internal">Save: Internal</string>
+    <string name="storage_location_folder">Save: %1$s</string>
+    <string name="storage_location_fallback">Save: %1$s (Fallback)</string>
+    <string name="storage_folder_default_name">External Folder</string>
+    <string name="storage_dialog_title">Save Location</string>
+    <string name="storage_dialog_status_internal">Current: Default Internal (DCIM/AstroCam)\nStatus: Active</string>
+    <string name="storage_dialog_status_external_available">Current: %1$s\nStatus: Available</string>
+    <string name="storage_dialog_status_external_unavailable">Current: %1$s\nStatus: Unavailable — falling back to Internal DCIM/AstroCam</string>
+    <string name="storage_action_choose_folder">Choose Folder (SD / USB)…</string>
+    <string name="storage_action_use_default">Use Default (Internal DCIM)</string>
+    <string name="storage_action_cancel">Cancel</string>
+    <string name="storage_active_capture_guard">Finish active capture or stop intervalometer before changing save location.</string>
+    <string name="storage_unpersistable_uri_error">Selected folder does not allow persistent access. Please choose another folder.</string>
+    <string name="storage_fallback_toast">External storage unavailable; saved %1$s to Internal DCIM/AstroCam.</string>
+    <string name="storage_picker_unavailable">Folder picker is unavailable on this device.</string>
+    <string name="storage_selected_toast">Save location: %1$s</string>
+    <string name="storage_reset_toast">Save location reset to Internal DCIM/AstroCam.</string>
 </resources>
